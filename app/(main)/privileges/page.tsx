@@ -6,7 +6,9 @@ import { CollapsibleSection } from "@/components/ui/CollapsibleSection";
 import { MonthlyBarChart } from "@/components/privileges/MonthlyBarChart";
 import { TrendLineChart } from "@/components/privileges/TrendLineChart";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { fetchAll, fetchPrivilegeRecords } from "@/lib/privilege-records";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { monthRange } from "@/lib/utils";
 import { getWorkspaceId } from "@/lib/workspace";
 import type { PrivilegeRecordRow } from "@/components/privileges/PrivilegeRecordsList";
 
@@ -43,6 +45,7 @@ type RawRecord = {
 };
 
 type GroupMemberRow = {
+  id: string;
   member_id: string;
   group_id: string;
   groups: GroupRef | GroupRef[] | null;
@@ -77,10 +80,9 @@ function uniqueOptions(options: Array<{ id: string | null; name: string }>) {
 
 export default async function PrivilegesPage({ searchParams }: Props) {
   const { month, event_id: selectedEventId = "", group_id: selectedGroupId = "" } = await searchParams;
-  const selectedMonth = month ?? new Date().toISOString().slice(0, 7);
+  // 형식이 잘못된 month 값은 서버 날짜 조건에 넣지 않고 이번 달로 대신한다.
+  const selectedMonth = month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) ? month : new Date().toISOString().slice(0, 7);
   const [year, mon] = selectedMonth.split("-").map(Number);
-  const rangeStart = `${selectedMonth}-01`;
-  const rangeEnd = new Date(year, mon, 1).toISOString().slice(0, 10);
 
   const supabase = await createServerSupabaseClient();
   const {
@@ -89,17 +91,14 @@ export default async function PrivilegesPage({ searchParams }: Props) {
 
   const wsId = user ? await getWorkspaceId(supabase, user.id) : null;
 
-  const [{ data }, { data: events }, { data: members }, { data: types }, { data: groupMembers }] = await Promise.all([
+  const [monthRecords, { data: events }, { data: members }, { data: types }, groupMembers] = await Promise.all([
     wsId
-      ? supabase
-          .from("privilege_records")
-          .select(
-            "id, quantity, recorded_at, member_id, members!privilege_records_member_id_fkey(name), privilege_types(name), events(id,start_at,title,group_id,groups(name),workspace_id,event_groups(group_id,groups(id,name)))",
-          )
-          .eq("events.workspace_id", wsId)
-          .order("recorded_at", { ascending: false })
-          .limit(500)
-      : Promise.resolve({ data: [] }),
+      ? fetchPrivilegeRecords<RawRecord>(supabase, {
+          workspaceId: wsId,
+          range: monthRange(selectedMonth),
+          eventColumns: "id,start_at,title,group_id,workspace_id,groups(name),event_groups(group_id,groups(id,name))",
+        })
+      : Promise.resolve([]),
     wsId
       ? supabase
           .from("events")
@@ -124,17 +123,19 @@ export default async function PrivilegesPage({ searchParams }: Props) {
           .order("created_at")
       : Promise.resolve({ data: [] }),
     wsId
-      ? supabase
-          .from("group_members")
-          .select("member_id,group_id,groups!inner(id,name,workspace_id)")
-          .eq("groups.workspace_id", wsId)
-      : Promise.resolve({ data: [] }),
+      ? fetchAll<GroupMemberRow>(() =>
+          supabase
+            .from("group_members")
+            .select("id,member_id,group_id,groups!inner(id,name,workspace_id)")
+            .eq("groups.workspace_id", wsId),
+        )
+      : Promise.resolve([]),
   ]);
 
   const memberGroups = new Map<string, GroupRef[]>();
   const memberNameById = new Map((members ?? []).map((member) => [member.id, member.name]));
   const membersByGroupId = new Map<string, Set<string>>();
-  for (const row of ((groupMembers ?? []) as unknown as GroupMemberRow[])) {
+  for (const row of groupMembers) {
     const group = first(row.groups);
     if (!group) continue;
 
@@ -149,13 +150,7 @@ export default async function PrivilegesPage({ searchParams }: Props) {
     membersByGroupId.set(row.group_id, groupMemberNames);
   }
 
-  const allRecords = ((data ?? []) as unknown as RawRecord[]).filter((record) => {
-    const event = first(record.events);
-    const eventDate = event?.start_at ?? record.recorded_at;
-    return eventDate >= rangeStart && eventDate < rangeEnd;
-  });
-
-  const annotatedRecords: AnnotatedRecord[] = allRecords.map((record) => {
+  const annotatedRecords: AnnotatedRecord[] = monthRecords.map((record) => {
     const event = first(record.events);
     const member = first(record.members);
     const privilegeType = first(record.privilege_types);
