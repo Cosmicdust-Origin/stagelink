@@ -3,7 +3,7 @@
 import { Fragment, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, isMissingRate } from "@/lib/utils";
 import { useToastStore } from "@/lib/toast";
 import type { SettlementMemberSummary, SettlementLine } from "@/lib/types";
 
@@ -78,9 +78,10 @@ function MemberRow({
         {member.paid > 0 ? formatCurrency(member.paid) : <span className="text-zinc-600">—</span>}
       </td>
       <td className="px-4 py-3 text-right tabular-nums font-semibold">
-        {member.unpaid > 0 ? (
-          <span className="text-[#E8457A]">{formatCurrency(member.unpaid)}</span>
-        ) : (
+        {member.unpaid > 0 && <span className="text-[#E8457A]">{formatCurrency(member.unpaid)}</span>}
+        {member.missing_rate_count > 0 ? (
+          <span className="block text-xs text-amber-300">단가 미설정 {member.missing_rate_count}건</span>
+        ) : member.unpaid > 0 ? null : (
           <span className="text-emerald-400">완납</span>
         )}
       </td>
@@ -133,6 +134,7 @@ function DetailRow({ member }: { member: SettlementMemberSummary }) {
           {sorted.map((line) => {
             const isSettled = !!line.settled_at;
             const isLoading = loading === line.record_id;
+            const isRateMissing = isMissingRate(line);
             return (
               <label
                 key={line.record_id}
@@ -144,7 +146,7 @@ function DetailRow({ member }: { member: SettlementMemberSummary }) {
                   type="checkbox"
                   checked={isSettled}
                   onChange={() => toggleSettled(line)}
-                  disabled={isLoading}
+                  disabled={isLoading || (isRateMissing && !isSettled)}
                   className="h-3.5 w-3.5 accent-emerald-500"
                 />
                 <span className={`w-22 shrink-0 tabular-nums ${isSettled ? "text-zinc-600" : "text-zinc-400"}`}>
@@ -156,8 +158,8 @@ function DetailRow({ member }: { member: SettlementMemberSummary }) {
                 <span className={isSettled ? "text-zinc-600" : "text-zinc-400"}>
                   {line.privilege_type} {line.quantity}장
                 </span>
-                <span className={`w-24 text-right tabular-nums font-medium ${isSettled ? "text-zinc-600" : "text-white"}`}>
-                  {formatCurrency(line.amount)}
+                <span className={`w-24 text-right tabular-nums font-medium ${isRateMissing ? "text-amber-300" : isSettled ? "text-zinc-600" : "text-white"}`}>
+                  {isRateMissing ? "단가 미설정" : formatCurrency(line.amount)}
                 </span>
                 {isSettled && line.settled_at && (
                   <span className="shrink-0 text-emerald-500">
@@ -168,12 +170,19 @@ function DetailRow({ member }: { member: SettlementMemberSummary }) {
             );
           })}
         </div>
+        {member.missing_rate_count > 0 && (
+          <p className="mt-3 text-xs text-amber-300">
+            단가 미설정 {member.missing_rate_count}건은 금액에 포함되지 않았습니다. 위의 &lsquo;멤버별 장당 정산액 설정&rsquo;에서 단가를 등록해주세요.
+          </p>
+        )}
         <div className="mt-3 flex justify-end gap-6 border-t border-white/10 pt-2 text-xs tabular-nums">
           <span className="text-zinc-500">총 {formatCurrency(member.total)}</span>
           {member.paid > 0 && <span className="text-emerald-400">완료 {formatCurrency(member.paid)}</span>}
-          <span className={member.unpaid > 0 ? "font-semibold text-[#E8457A]" : "text-emerald-400"}>
-            {member.unpaid > 0 ? `미정산 ${formatCurrency(member.unpaid)}` : "전액 정산 완료"}
-          </span>
+          {member.unpaid > 0 ? (
+            <span className="font-semibold text-[#E8457A]">미정산 {formatCurrency(member.unpaid)}</span>
+          ) : member.missing_rate_count === 0 ? (
+            <span className="text-emerald-400">전액 정산 완료</span>
+          ) : null}
         </div>
       </td>
     </tr>

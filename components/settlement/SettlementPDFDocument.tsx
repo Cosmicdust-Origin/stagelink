@@ -1,6 +1,7 @@
 import path from "path";
 import { Document, Font, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
 import type { SettlementMemberSummary } from "@/lib/types";
+import { isMissingRate } from "@/lib/utils";
 
 Font.register({
   family: "NanumGothic",
@@ -75,6 +76,8 @@ const s = StyleSheet.create({
   totalLabel: { fontSize: 9, color: "#555555" },
   totalAmount: { fontSize: 11, fontWeight: "bold", color: "#e8457a" },
 
+  warning: { fontSize: 8, color: "#b45309", marginTop: 4, textAlign: "right" },
+
   footer: { marginTop: 32, paddingTop: 10, borderTop: "0.5 solid #dddddd" },
   footerText: { fontSize: 8, color: "#aaaaaa" },
 
@@ -104,6 +107,7 @@ export function SettlementPDFDocument({
 }) {
   const [year, mon] = month.split("-");
   const grandTotal = members.reduce((sum, m) => sum + m.total, 0);
+  const missingCount = members.reduce((sum, m) => sum + m.missing_rate_count, 0);
 
   return (
     <Document>
@@ -112,6 +116,7 @@ export function SettlementPDFDocument({
         <Text style={s.title}>STAGELINK 정산서</Text>
         <Text style={s.subtitle}>
           {year}년 {Number(mon)}월 · 총 {members.length}명 · 합계 {fmt(Math.round(grandTotal))}원
+          {missingCount > 0 ? ` (단가 미설정 ${missingCount}건 제외)` : ""}
         </Text>
 
         {/* 멤버별 요약 박스 */}
@@ -120,7 +125,9 @@ export function SettlementPDFDocument({
           {members.map((m) => (
             <View key={m.member_id} style={s.summaryRow}>
               <Text style={s.summaryName}>{m.member_name}  ({m.group_name})</Text>
-              <Text style={s.summaryTotal}>{fmt(Math.round(m.total))}원</Text>
+              <Text style={s.summaryTotal}>
+                {fmt(Math.round(m.total))}원{m.missing_rate_count > 0 ? ` + 미설정 ${m.missing_rate_count}건` : ""}
+              </Text>
             </View>
           ))}
         </View>
@@ -151,8 +158,10 @@ export function SettlementPDFDocument({
                 <Text style={[s.cellText, s.colEvent]}>{line.event_name}</Text>
                 <Text style={[s.cellMuted, s.colDate]}>{line.event_date}</Text>
                 <Text style={[s.cellText, s.colQty]}>{line.quantity}</Text>
-                <Text style={[s.cellMuted, s.colUnit]}>{line.unit_price > 0 ? `${fmt(line.unit_price)}원` : "—"}</Text>
-                <Text style={[s.cellText, s.colAmount]}>{fmt(Math.round(line.amount))}</Text>
+                <Text style={[s.cellMuted, s.colUnit]}>{line.unit_price === null ? "—" : `${fmt(line.unit_price)}원`}</Text>
+                <Text style={[s.cellText, s.colAmount]}>
+                  {isMissingRate(line) ? "단가 미설정" : fmt(Math.round(line.amount))}
+                </Text>
               </View>
             ))}
 
@@ -161,6 +170,9 @@ export function SettlementPDFDocument({
               <Text style={s.totalLabel}>정산 합계</Text>
               <Text style={s.totalAmount}>{fmt(Math.round(member.total))}원</Text>
             </View>
+            {member.missing_rate_count > 0 && (
+              <Text style={s.warning}>단가 미설정 {member.missing_rate_count}건은 합계에 포함되지 않았습니다.</Text>
+            )}
           </View>
         ))}
 

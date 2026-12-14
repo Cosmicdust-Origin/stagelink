@@ -66,7 +66,7 @@ export type SettlementLine = {
   event_name: string;
   event_date: string;
   quantity: number;
-  unit_price: number; // 멤버별 장당 정산액 (settlement_rates.unit_price)
+  unit_price: number | null; // 멤버별 장당 정산액 (settlement_rates.unit_price), 미설정이면 null
   amount: number;
   settled_at: string | null;
 };
@@ -80,4 +80,6 @@ export type SettlementMemberSummary = {
   total: number;
   paid: number;
   unpaid: number;
+  /** 장당 정산액이 없어 금액에서 빠진 내역 수 */
+  missing_rate_count: number;
 };
