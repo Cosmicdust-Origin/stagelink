@@ -18,6 +18,11 @@ export function monthRange(month: string) {
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
+/** 수량이 있는데 장당 정산액이 없어 금액을 계산할 수 없는 내역. 0원으로 설정한 단가는 해당하지 않는다. */
+export function isMissingRate(line: { unit_price: number | null; quantity: number }) {
+  return line.unit_price === null && line.quantity > 0;
+}
+
 export function formatCurrency(value: number) {
   return new Intl.NumberFormat("ko-KR", {
     style: "currency",

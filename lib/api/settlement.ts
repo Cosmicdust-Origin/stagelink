@@ -1,4 +1,4 @@
-import { monthRange } from "@/lib/utils";
+import { isMissingRate, monthRange } from "@/lib/utils";
 import type { SettlementMemberSummary } from "@/lib/types";
 
 type SupabaseLike = {
@@ -160,8 +160,8 @@ export async function getSettlementSummary(
     );
 
     const qty = Number(record.quantity ?? 0);
-    const unitPrice = Number(rateEntry?.unit_price ?? 0);
-    const amount = qty * unitPrice;
+    const unitPrice = rateEntry?.unit_price == null ? null : Number(rateEntry.unit_price);
+    const amount = unitPrice === null ? 0 : qty * unitPrice;
 
     const summaryKey = `${record.member_id}:${groupId ?? "none"}`;
 
@@ -175,6 +175,7 @@ export async function getSettlementSummary(
         total: 0,
         paid: 0,
         unpaid: 0,
+        missing_rate_count: 0,
       });
     }
 
@@ -189,6 +190,9 @@ export async function getSettlementSummary(
       amount,
       settled_at: record.settled_at ?? null,
     });
+    if (isMissingRate({ unit_price: unitPrice, quantity: qty })) {
+      summary.missing_rate_count += 1;
+    }
     summary.total += amount;
     if (record.settled_at) {
       summary.paid += amount;

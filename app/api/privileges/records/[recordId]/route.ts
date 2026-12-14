@@ -13,7 +13,7 @@ export async function PATCH(request: Request, { params }: Params) {
     const body = await parseJson<PatchBody>(request);
     const { data: record } = await supabase
       .from("privilege_records")
-      .select("id, events!inner(workspace_id)")
+      .select("id, member_id, privilege_type_id, quantity, events!inner(workspace_id)")
       .eq("id", recordId)
       .eq("events.workspace_id", workspaceId)
       .single();
@@ -27,6 +27,21 @@ export async function PATCH(request: Request, { params }: Params) {
 
     if ("settled_at" in body) {
       patch.settled_at = optionalDateString(body.settled_at, "settled_at") ?? null;
+    }
+
+    // 단가 없이 완료로 표시하면, 지급하지 않은 금액이 나중에 "정산 완료"로 계산된다.
+    if (patch.settled_at && (patch.quantity ?? record.quantity) > 0) {
+      const { data: rates, error: rateError } = await supabase
+        .from("settlement_rates")
+        .select("unit_price")
+        .eq("workspace_id", workspaceId)
+        .eq("member_id", record.member_id)
+        .eq("privilege_type_id", record.privilege_type_id);
+
+      if (rateError) throw rateError;
+      if (!rates?.some((rate) => rate.unit_price != null)) {
+        throw new ApiError(400, "장당 정산액을 먼저 설정해주세요.");
+      }
     }
 
     if (Object.keys(patch).length === 0) {
