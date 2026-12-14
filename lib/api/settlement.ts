@@ -16,7 +16,35 @@ type QueryBuilder = PromiseLike<QueryResult<SettlementRecord | SettlementRate | 
   lte: (column: string, value: string) => QueryBuilder;
   or: (filters: string) => QueryBuilder;
   order: (column: string, options?: { ascending?: boolean }) => QueryBuilder;
+  gt: (column: string, value: string) => QueryBuilder;
+  limit: (count: number) => QueryBuilder;
 };
+
+const PAGE_SIZE = 1000;
+
+/**
+ * Supabase는 한 번의 요청에 최대 행 수(기본 1,000)까지만 돌려주므로 빈 페이지가 나올 때까지 이어서 읽는다.
+ * 마지막 id 다음부터 읽어서 읽는 도중 행이 추가되어도 중복이나 누락이 없고,
+ * 서버의 최대 행 수가 PAGE_SIZE보다 작게 설정되어 있어도 끝까지 읽는다.
+ */
+async function fetchAll<T extends { id: string }>(buildQuery: () => QueryBuilder): Promise<T[]> {
+  const rows: T[] = [];
+  let lastId: string | null = null;
+
+  for (;;) {
+    let query = buildQuery();
+    if (lastId) query = query.gt("id", lastId);
+
+    const { data, error } = await query.order("id").limit(PAGE_SIZE);
+    if (error) throw error;
+
+    const page = (data ?? []) as unknown as T[];
+    if (page.length === 0) return rows;
+
+    rows.push(...page);
+    lastId = page[page.length - 1].id;
+  }
+}
 
 type PrivilegeTypeRef = {
   id: string;
@@ -34,6 +62,7 @@ type GroupRef = {
 };
 
 type GroupMemberRow = {
+  id: string;
   member_id: string;
   group_id: string;
   groups: GroupRef | GroupRef[] | null;
@@ -64,6 +93,7 @@ type SettlementRecord = {
 };
 
 type SettlementRate = {
+  id: string;
   member_id: string;
   privilege_type_id: string;
   unit_price: number | string | null; // 멤버별 장당 정산액 (절대값)
@@ -76,42 +106,34 @@ export async function getSettlementSummary(
 ): Promise<SettlementMemberSummary[]> {
   const { start, end } = monthRange(month);
 
-  let recordQuery = supabase
-    .from("privilege_records")
-    .select(
-      "id,settled_at,member_id,quantity,privilege_types(id,name),members!privilege_records_member_id_fkey(name),events(title,start_at,group_id,workspace_id,groups(name),event_groups(group_id,groups(name)))",
-    );
+  // 월 필터는 서버에서 건다. events!inner 여야 조건에 맞지 않는 기록 자체가 빠진다.
+  const records = await fetchAll<SettlementRecord>(() => {
+    const query = supabase
+      .from("privilege_records")
+      .select(
+        "id,settled_at,member_id,quantity,privilege_types(id,name),members!privilege_records_member_id_fkey(name),events!inner(title,start_at,group_id,workspace_id,groups(name),event_groups(group_id,groups(name)))",
+      )
+      .gte("events.start_at", start)
+      .lt("events.start_at", end);
 
-  if (workspaceId) {
-    recordQuery = recordQuery.eq("events.workspace_id", workspaceId);
-  }
-
-  const { data: recordRows, error } = await recordQuery;
-  if (error) throw error;
-
-  // 날짜 필터는 클라이언트에서 처리 (PostgREST 임베디드 필터 우회)
-  const startDate = start.slice(0, 10);
-  const endDate = end.slice(0, 10);
-  const records = ((recordRows as SettlementRecord[] | null) ?? []).filter((r) => {
-    const event = Array.isArray(r.events) ? r.events[0] : r.events;
-    if (!event) return false;
-    const d = event.start_at?.slice(0, 10) ?? "";
-    return d >= startDate && d < endDate;
+    return workspaceId ? query.eq("events.workspace_id", workspaceId) : query;
   });
 
-  let groupMemberQuery = supabase
-    .from("group_members")
-    .select("member_id,group_id,groups!inner(id,name,workspace_id)");
+  // 내역은 공연 날짜순으로 보여준다 (페이지를 나눠 읽을 때는 id순이다).
+  const startedAt = (record: SettlementRecord) =>
+    (Array.isArray(record.events) ? record.events[0] : record.events)?.start_at ?? "";
+  records.sort((a, b) => startedAt(a).localeCompare(startedAt(b)) || a.id.localeCompare(b.id));
 
-  if (workspaceId) {
-    groupMemberQuery = groupMemberQuery.eq("groups.workspace_id", workspaceId);
-  }
+  const groupMemberRows = await fetchAll<GroupMemberRow>(() => {
+    const query = supabase
+      .from("group_members")
+      .select("id,member_id,group_id,groups!inner(id,name,workspace_id)");
 
-  const { data: groupMemberRows, error: groupMembersError } = await groupMemberQuery;
-  if (groupMembersError) throw groupMembersError;
+    return workspaceId ? query.eq("groups.workspace_id", workspaceId) : query;
+  });
 
   const memberGroups = new Map<string, GroupRef[]>();
-  for (const row of (groupMemberRows as GroupMemberRow[] | null) ?? []) {
+  for (const row of groupMemberRows) {
     const group = Array.isArray(row.groups) ? row.groups[0] : row.groups;
     if (!group) continue;
 
@@ -121,17 +143,11 @@ export async function getSettlementSummary(
   }
 
   // 멤버별 장당 정산액 조회 (시간 필터 없음 — 현재 단가 기준)
-  let rateQuery = supabase
-    .from("settlement_rates")
-    .select("member_id,privilege_type_id,unit_price");
+  const rates = await fetchAll<SettlementRate>(() => {
+    const query = supabase.from("settlement_rates").select("id,member_id,privilege_type_id,unit_price");
 
-  if (workspaceId) {
-    rateQuery = rateQuery.eq("workspace_id", workspaceId);
-  }
-
-  const { data: rateRows, error: ratesError } = await rateQuery;
-  const rates = rateRows as SettlementRate[] | null;
-  if (ratesError) throw ratesError;
+    return workspaceId ? query.eq("workspace_id", workspaceId) : query;
+  });
 
   const grouped = new Map<string, SettlementMemberSummary>();
 
@@ -155,8 +171,8 @@ export async function getSettlementSummary(
     const groupName = matchedMemberGroup?.name ?? fallbackEventGroupName ?? fallbackLegacyGroup?.name ?? memberGroupList[0]?.name ?? "-";
 
     // 해당 멤버+특전 유형의 장당 정산액 조회
-    const rateEntry = (rates ?? []).find(
-      (c) => c.member_id === record.member_id && c.privilege_type_id === privilege?.id,
+    const rateEntry = rates.find(
+      (c) => c.member_id === record.member_id && c.privilege_type_id === privilege?.id && c.unit_price != null,
     );
 
     const qty = Number(record.quantity ?? 0);
@@ -201,5 +217,7 @@ export async function getSettlementSummary(
     }
   }
 
-  return [...grouped.values()];
+  return [...grouped.values()].sort(
+    (a, b) => a.group_name.localeCompare(b.group_name, "ko") || a.member_name.localeCompare(b.member_name, "ko"),
+  );
 }
