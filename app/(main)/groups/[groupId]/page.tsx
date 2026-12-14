@@ -2,8 +2,10 @@ import Link from "next/link";
 import { GroupActions } from "@/components/groups/GroupActions";
 import { MemberManager } from "@/components/groups/MemberManager";
 import { MonthlyBarChart } from "@/components/privileges/MonthlyBarChart";
+import { fetchPrivilegeRecords } from "@/lib/privilege-records";
 import { canOperate } from "@/lib/rbac";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { monthRange } from "@/lib/utils";
 import { getWorkspaceId } from "@/lib/workspace";
 
 type Params = { params: Promise<{ groupId: string }> };
@@ -33,30 +35,26 @@ export default async function GroupDetailPage({ params }: Params) {
   const now = new Date();
   const monthStr = now.toISOString().slice(0, 7);
   const [year, mon] = monthStr.split("-").map(Number);
-  const rangeStart = `${monthStr}-01`;
-  const rangeEnd = new Date(year, mon, 1).toISOString().slice(0, 10);
 
   // Fetch this month's privilege records for the group's members
   const memberIds = (members ?? []).map((m) => m.member_id).filter(Boolean);
-  const { data: rawRecords } = memberIds.length
-    ? await supabase
-        .from("privilege_records")
-        .select("quantity, recorded_at, member_id, members!privilege_records_member_id_fkey(name), privilege_types(name), events(start_at)")
-        .in("member_id", memberIds)
-    : { data: [] as unknown[] };
-
   type PrivRow = {
+    id: string;
     quantity: number;
     recorded_at: string;
     members: { name: string } | null;
     privilege_types: { name: string } | null;
-    events: { start_at: string } | null;
   };
 
-  const monthRecords = ((rawRecords ?? []) as unknown as PrivRow[]).filter((r) => {
-    const date = r.events?.start_at ?? r.recorded_at;
-    return date >= rangeStart && date < rangeEnd;
-  });
+  const monthRecords =
+    workspaceId && memberIds.length
+      ? await fetchPrivilegeRecords<PrivRow>(supabase, {
+          workspaceId,
+          range: monthRange(monthStr),
+          eventColumns: "start_at,workspace_id",
+          memberIds,
+        })
+      : [];
 
   // Build chart: member on X-axis, stacked by privilege type name
   const typeNames = [...new Set(monthRecords.map((r) => r.privilege_types?.name ?? "기타"))];
